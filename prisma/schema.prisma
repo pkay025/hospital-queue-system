@@ -1,0 +1,118 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Lifecycle of a ticket. Pay first: a ticket only joins the queue (WAITING) once its payment is confirmed.
+enum TicketStatus {
+  AWAITING_PAYMENT
+  WAITING
+  CALLED
+  DONE
+  SKIPPED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  MOBILE_MONEY
+  INSURANCE
+}
+
+model Patient {
+  id             String   @id @default(uuid())
+  hospitalNumber String?  @unique
+  name           String
+  phone          String?
+  createdAt      DateTime @default(now())
+  tickets        Ticket[]
+}
+
+/// A department queue, e.g. Consultation, Laboratory, Pharmacy. Each has its own ticket numbering.
+model Service {
+  id         String    @id @default(uuid())
+  /// Short prefix for ticket codes, e.g. "C" gives C-014
+  code       String    @unique
+  name       String
+  /// Price in minor units (pesewas)
+  priceMinor Int
+  active     Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  counters   Counter[]
+  tickets    Ticket[]
+}
+
+/// A desk or room that calls patients from one service's queue.
+model Counter {
+  id        String   @id @default(uuid())
+  name      String
+  serviceId String
+  service   Service  @relation(fields: [serviceId], references: [id])
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  tickets   Ticket[]
+
+  @@unique([serviceId, name])
+}
+
+model Ticket {
+  id          String       @id @default(uuid())
+  patientId   String
+  patient     Patient      @relation(fields: [patientId], references: [id])
+  serviceId   String
+  service     Service      @relation(fields: [serviceId], references: [id])
+  status      TicketStatus @default(AWAITING_PAYMENT)
+  /// Queue day (UTC) and number within that day; set when payment is confirmed
+  queueDate   DateTime?    @db.Date
+  number      Int?
+  /// Display code, e.g. "C-014"
+  code        String?
+  counterId   String?
+  counter     Counter?     @relation(fields: [counterId], references: [id])
+  createdAt   DateTime     @default(now())
+  /// When the ticket joined the queue; the queue is ordered by this
+  queuedAt    DateTime?
+  calledAt    DateTime?
+  completedAt DateTime?
+  payment     Payment?
+
+  @@unique([serviceId, queueDate, number])
+  @@index([serviceId, status, queuedAt])
+  @@index([counterId, status])
+}
+
+model Payment {
+  id          String         @id @default(uuid())
+  ticketId    String         @unique
+  ticket      Ticket         @relation(fields: [ticketId], references: [id])
+  amountMinor Int
+  status      PaymentStatus  @default(PENDING)
+  method      PaymentMethod?
+  /// Receipt number, MoMo transaction ID, insurance claim number, etc.
+  reference   String?
+  /// Name or ID of the cashier who recorded the payment
+  receivedBy  String?
+  paidAt      DateTime?
+  createdAt   DateTime       @default(now())
+}
+
+/// Per-service, per-day ticket counter. Incremented atomically to hand out ticket numbers.
+model QueueSequence {
+  serviceId  String
+  queueDate  DateTime @db.Date
+  lastNumber Int
+
+  @@id([serviceId, queueDate])
+}
